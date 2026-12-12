@@ -248,6 +248,7 @@ name = "lcse_core"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "libc",
  "memmap2",
  "png",
  "serde",

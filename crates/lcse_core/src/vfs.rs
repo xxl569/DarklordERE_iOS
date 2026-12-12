@@ -125,7 +125,16 @@ impl MappedArchive {
     pub fn advise_dontneed(&self) {
         #[cfg(unix)]
         {
-            let _ = self.mmap.advise(memmap2::Advice::DontNeed);
+            if !self.mmap.is_empty() {
+                // SAFETY: `self.mmap` 指针与长度由 `memmap2::Mmap` 保证在生命周期内有效且只读。
+                unsafe {
+                    let _ = libc::madvise(
+                        self.mmap.as_ptr() as *mut libc::c_void,
+                        self.mmap.len(),
+                        libc::MADV_DONTNEED,
+                    );
+                }
+            }
         }
     }
 
