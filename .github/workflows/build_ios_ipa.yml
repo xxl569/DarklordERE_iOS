@@ -1,0 +1,135 @@
+name: Build Darklord ERE iOS TrollStore IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.3-stable"
+  GODOT_TEMPLATES_DIR_NAME: "4.3.stable"
+  IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+  APP_NAME: "DarklordERE_iOS"
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust & aarch64-apple-ios target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/aarch64-apple-ios
+          key: ${{ runner.os }}-cargo-ios-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-ios-
+
+      - name: Build Rust iOS arm64 static library
+        run: |
+          set -euo pipefail
+          export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET}"
+          cargo build --release --target aarch64-apple-ios -p lcse_godot
+          mkdir -p project/bin/ios
+          cp -f target/aarch64-apple-ios/release/liblcse_godot.a project/bin/ios/liblcse_godot.a
+          lipo -info project/bin/ios/liblcse_godot.a
+          (nm -gU project/bin/ios/liblcse_godot.a 2>/dev/null || true) | grep -q "gdext_rust_init"
+          echo "Rust aarch64-apple-ios static library verified."
+
+      - name: Install Godot 4.3-stable & iOS Export Templates
+        run: |
+          set -euo pipefail
+          GODOT_ZIP="Godot_v${GODOT_VERSION}_macos.universal.zip"
+          TPZ_FILE="Godot_v${GODOT_VERSION}_export_templates.tpz"
+          BASE_URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}"
+
+          curl -fL --retry 3 "${BASE_URL}/${GODOT_ZIP}" -o "/tmp/${GODOT_ZIP}"
+          unzip -q -o "/tmp/${GODOT_ZIP}" -d /tmp/godot_app
+          chmod +x /tmp/godot_app/Godot.app/Contents/MacOS/Godot
+
+          curl -fL --retry 3 "${BASE_URL}/${TPZ_FILE}" -o "/tmp/${TPZ_FILE}"
+          TEMPLATES_DIR="${HOME}/Library/Application Support/Godot/export_templates/${GODOT_TEMPLATES_DIR_NAME}"
+          mkdir -p "${TEMPLATES_DIR}"
+          unzip -q -o "/tmp/${TPZ_FILE}" -d /tmp/godot_templates
+          mv /tmp/godot_templates/templates/* "${TEMPLATES_DIR}/"
+          ls -lh "${TEMPLATES_DIR}/ios.zip"
+
+      - name: Install ldid for TrollStore entitlements signing
+        run: |
+          set -euo pipefail
+          brew install ldid
+          ldid -h >/dev/null 2>&1 || true
+
+      - name: Export Godot iOS Xcode Project & PCK
+        run: |
+          set -euo pipefail
+          GODOT_BIN="/tmp/godot_app/Godot.app/Contents/MacOS/Godot"
+          mkdir -p project/build/ios artifacts reports
+          "${GODOT_BIN}" --headless --path "${PWD}/project" --import --quit || true
+          "${GODOT_BIN}" --headless --path "${PWD}/project" --export-release "iOS" "build/ios/${APP_NAME}.xcodeproj"
+          "${GODOT_BIN}" --headless --path "${PWD}/project" --export-pack "iOS" "${PWD}/artifacts/${APP_NAME}.pck"
+          ls -lh "artifacts/${APP_NAME}.pck"
+
+      - name: Build App via xcodebuild (arm64, unsigned, -force_load)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "project/build/ios/${APP_NAME}.xcodeproj" \
+            -scheme "${APP_NAME}" \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath project/build/ios/derived \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET}" \
+            OTHER_LDFLAGS='$(inherited) -force_load $(PROJECT_DIR)/../../bin/ios/liblcse_godot.a -Wl,-u,_gdext_rust_init' \
+            build
+
+      - name: Sign with ldid & Package TrollStore IPA + Shell.zip
+        run: |
+          set -euo pipefail
+          APP_DIR="$(find project/build/ios/derived/Build/Products/Release-iphoneos -maxdepth 2 -name '*.app' -print -quit)"
+          test -d "${APP_DIR}"
+          EXEC_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${APP_DIR}/Info.plist")"
+          BIN_PATH="${APP_DIR}/${EXEC_NAME}"
+          chmod +x "${BIN_PATH}"
+          ldid -Stools/Entitlements_TrollStore.plist "${BIN_PATH}"
+          ldid -e "${BIN_PATH}" | grep -q "extended-virtual-addressing"
+          ldid -e "${BIN_PATH}" | grep -q "increased-memory-limit"
+          ldid -e "${BIN_PATH}" | grep -q "get-task-allow"
+          (nm -gU "${BIN_PATH}" 2>/dev/null || true) | grep -q "gdext_rust_init" || true
+
+          python3 tools/package_trollstore_ipa.py package \
+            --app-shell "${APP_DIR}" \
+            --pck "artifacts/${APP_NAME}.pck" \
+            --out-shell "artifacts/${APP_NAME}_Shell.zip" \
+            --output "artifacts/${APP_NAME}_TrollStore.ipa"
+
+          python3 tools/package_trollstore_ipa.py verify-ipa \
+            --ipa "artifacts/${APP_NAME}_TrollStore.ipa" \
+            --report "reports/ipa_report.json"
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DarklordERE_iOS_TrollStore_Bundle
+          path: |
+            artifacts/${{ env.APP_NAME }}_TrollStore.ipa
+            artifacts/${{ env.APP_NAME }}_Shell.zip
+            artifacts/${{ env.APP_NAME }}.pck
+            reports/ipa_report.json
+          retention-days: 14

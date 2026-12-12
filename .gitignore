@@ -1,0 +1,19 @@
+# Rust 构建产物
+/target/
+
+# Godot 本地缓存与导出产物
+/project/.godot/
+/project/build/
+/project/bin/*.dll
+/project/bin/ios/*.a
+
+# 本地打包与临时产物
+/build/ios/
+/artifacts/
+/reports/
+*.ipa
+*.pck
+*.zip
+*.log
+.DS_Store
+Thumbs.db

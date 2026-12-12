@@ -1,0 +1,12 @@
+[package]
+name = "lcse_godot"
+version.workspace = true
+edition.workspace = true
+description = "ダークロード ERE (LC-ScriptEngine 1.661) Godot 4.3 GDExtension 桥接层 (cdylib + staticlib)"
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+godot = { version = "0.2", features = ["api-4-3"] }
+lcse_core = { path = "../lcse_core" }
